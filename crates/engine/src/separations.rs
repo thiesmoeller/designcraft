@@ -182,13 +182,21 @@ fn sheet_area(doc: &Document, si: usize) -> Option<Rect> {
     Some(Rect::new(trim.x0 - l, trim.y0 - b[0], trim.x1 + r, trim.y1 + b[1]))
 }
 
-/// The print profile: the CMYK space's output intent in `cms`, as PDF/X-4 export embeds it.
-pub(crate) fn printing_condition(cms: &designcraft_color::cms::Cms) -> (Fallback, CmsConversion) {
-    let Ok(intent) = cms.output_intent() else { return (Fallback::Fogra39, CmsConversion::fogra39()) };
-    match CmsConversion::new(&intent.icc) {
-        Ok(cms) => (Fallback::Profile(Arc::from(intent.icc.as_ref())), cms),
-        Err(_) => (Fallback::Fogra39, CmsConversion::fogra39()),
-    }
+/// Print and Separations Preview use the same document fallback, even if a different
+/// document is active by the time the job runs. A PDF output intent takes precedence.
+pub(crate) fn plate_options(doc: &Document) -> Options {
+    let cms = designcraft_color::cms::for_document(&doc.color_profiles);
+    let fallback = match cms.output_intent() {
+        Ok(intent) if CmsConversion::new(&intent.icc).is_ok() => Fallback::Profile(Arc::from(intent.icc.as_ref())),
+        _ => Fallback::Fogra39,
+    };
+    Options { overprint: true, fallback }
+}
+
+/// Composite the plates through the same press profile used to separate this PDF page.
+pub(crate) fn press_conversion(pdf: &[u8], index: usize, options: &Options) -> std::result::Result<CmsConversion, String> {
+    let profile = craft_prepress::press_profile(pdf, index, options).map_err(|e| e.to_string())?;
+    profile.map_or_else(|| Ok(CmsConversion::fogra39()), |profile| CmsConversion::from_profile(profile).map_err(|e| e.to_string()))
 }
 
 /// The warning that a `sheet` was separated at `used` dpi because `dpi`, which `wanted` puts into
@@ -234,9 +242,9 @@ pub fn separate(doc: &Document, cache: &Cache, si: usize, dpi: f32, print: &Prin
     let report = crate::cmd::print_pdf(doc, cache, &opts, print.flatten.as_ref())?;
     let asked = dpi;
     let dpi = if dpi.is_finite() { dpi.clamp(MIN_DPI, MAX_DPI) } else { MIN_DPI };
-    let (fallback, cms) = printing_condition(&designcraft_color::cms::active());
-    let plates = craft_prepress::plates(&report.bytes, 0, dpi, &Options { overprint: true, fallback })
-        .map_err(|e| EngineError::Other(format!("separations: {e}")))?;
+    let options = plate_options(doc);
+    let cms = press_conversion(&report.bytes, 0, &options).map_err(|e| EngineError::Other(format!("separations: {e}")))?;
+    let plates = craft_prepress::plates(&report.bytes, 0, dpi, &options).map_err(|e| EngineError::Other(format!("separations: {e}")))?;
     let mut warnings = report.warnings;
     // Total-ink checks depend on resolution (a thin rich-black rule averages under the limit at a
     // low one), so a resolution lowered to fit the plate size is said, not only reported.
@@ -379,6 +387,33 @@ mod tests {
         let k = f64::from(sheet.plates.dpi) / 72.0;
         let (px, py) = (((x - sheet.area.x0) * k) as u32, ((y - sheet.area.y0) * k) as u32);
         sheet.plates.tint(sheet.ink(ink).unwrap(), px, py).unwrap()
+    }
+
+    #[test]
+    fn assigned_press_changes_the_composite_without_reseparating_a_process_fill() {
+        use designcraft_color::cms::{COATED_FOGRA39, GENERIC_CMYK};
+
+        let _settings = crate::colormgmt::lock_settings();
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 100, "height": 100, "margins": 0})).unwrap();
+        let id = s.execute("frame.create", &json!({"rect": [10, 10, 90, 90]})).unwrap()["id"].clone();
+        s.execute("object.fill", &json!({"ids": [id], "swatch": "C=100 M=0 Y=0 K=0"})).unwrap();
+        s.execute("color.assignProfiles", &json!({"cmyk": COATED_FOGRA39})).unwrap();
+        // A queued job keeps its document while another press becomes active.
+        let queued = s.doc().unwrap().doc.clone();
+        s.execute("color.assignProfiles", &json!({"cmyk": GENERIC_CMYK})).unwrap();
+        for standard in [Standard::None, Standard::PdfX4] {
+            let print = Print { standard, ..Default::default() };
+            let coated = separate(&queued, &s.cache, 0, 72.0, &print).unwrap();
+            let generic = separate(&s.doc().unwrap().doc, &s.cache, 0, 72.0, &print).unwrap();
+            assert_eq!(tint(&coated, "Cyan", 50.0, 50.0), tint(&generic, "Cyan", 50.0, 50.0));
+            let pixel = |s: &Sheet| {
+                let rgba = s.image(&[], Overlay::None, false);
+                let centre = (s.plates.height / 2 * s.plates.width + s.plates.width / 2) as usize;
+                rgba.as_chunks::<4>().0[centre]
+            };
+            assert_ne!(pixel(&coated), pixel(&generic), "{standard:?}: use each document's press for the composite");
+        }
     }
 
     #[test]

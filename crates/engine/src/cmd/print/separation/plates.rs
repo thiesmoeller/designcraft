@@ -8,7 +8,7 @@
 use std::ops::ControlFlow;
 
 use craft_cms::Intent;
-use craft_prepress::{Band, CmsConversion, Ink, InkId, InkSet, MAX_BANDED_PIXELS, Options, Output, Plates, Spot};
+use craft_prepress::{Band, CmsConversion, Ink, InkId, InkSet, MAX_BANDED_PIXELS, Output, Plates, Spot};
 use designcraft_color::cms;
 use designcraft_doc::Document;
 use designcraft_geom::BezPath;
@@ -20,7 +20,7 @@ use super::super::color::ColorMode;
 use super::super::grayscale::{luma, page_name};
 use super::{Film, JobInk, PIXELS_PER_CELL, Pages, SEPARATED_AT, Separation, same_ink};
 use crate::halftone::Screen;
-use crate::separations::{lowered, printing_condition};
+use crate::separations::{lowered, plate_options, press_conversion};
 
 /// A refusal in plain text; the command that asked puts its name to it.
 type Result<T> = std::result::Result<T, String>;
@@ -91,13 +91,12 @@ impl PlateMaker<'_> {
     /// The pages for those of `pdf`, which are `sheets` and which `names` names, in a PDF titled `title`.
     pub(crate) fn make(&self, pdf: &[u8], title: &str, names: &[String], sheets: &[PageSheet]) -> Result<Made> {
         let sizes = designcraft_render::PrintPages::open(pdf).map_err(|e| format!("cannot read print pages: {e}"))?.sizes();
-        let (fallback, _) = printing_condition(&cms::for_document(&self.doc.color_profiles));
-        let options = Options { overprint: true, fallback };
+        let options = plate_options(self.doc);
         let mut out = RasterPdf::default();
         let (mut reports, mut warnings, mut sources) = (Vec::new(), Vec::new(), Vec::new());
         for (index, points) in sizes.into_iter().enumerate() {
             let name = page_name(names, index);
-            let mut sink = PageSink::new(self, press(pdf, index, &options)?);
+            let mut sink = PageSink::new(self, press_conversion(pdf, index, &options)?);
             // Bands reach the sink from the top down and unscreened. A step that changes them, as
             // trapping does, goes between: it may hold bands back, if it hands on every one, in
             // order, before `finish`.
@@ -133,12 +132,6 @@ impl PlateMaker<'_> {
 /// at its foot. The next `f32` up is past that error.
 pub(in crate::cmd::print) fn filling_dpi(dpi: f64) -> f32 {
     (dpi as f32).next_up()
-}
-
-/// The press page `index` of `pdf` is separated for.
-fn press(pdf: &[u8], index: usize, options: &Options) -> Result<CmsConversion> {
-    let profile = craft_prepress::press_profile(pdf, index, options).map_err(|e| e.to_string())?;
-    profile.map_or_else(|| Ok(CmsConversion::fogra39()), |profile| CmsConversion::from_profile(profile).map_err(|e| e.to_string()))
 }
 
 /// One plate while its rows arrive.
