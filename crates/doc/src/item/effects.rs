@@ -1,3 +1,5 @@
+use designcraft_geom::{PathEl, Point, Rect, Shape};
+
 use super::{BlendMode, Deserialize, Serialize, is_default};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -362,4 +364,95 @@ impl Effects {
             || self.satin.on
             || self.directional_feather.on
     }
+}
+
+impl super::Item {
+    /// Painted bounds and the top, left, bottom and right fades in item space.
+    /// Each ramp runs from transparent at the edge to opaque one width inside.
+    pub fn directional_feather_ramps(&self) -> (Rect, [(f64, Point, Point); 4]) {
+        let b = painted_bounds(self);
+        let df = &self.effects.directional_feather;
+        let ramps = [
+            (df.widths[0], Point::new(b.x0, b.y0), Point::new(b.x0, b.y0 + df.widths[0])),
+            (df.widths[1], Point::new(b.x0, b.y0), Point::new(b.x0 + df.widths[1], b.y0)),
+            (df.widths[2], Point::new(b.x0, b.y1), Point::new(b.x0, b.y1 - df.widths[2])),
+            (df.widths[3], Point::new(b.x1, b.y0), Point::new(b.x1 - df.widths[3], b.y0)),
+        ];
+
+        (b, ramps)
+    }
+}
+
+/// The box a directional feather is measured from, in the item's inner space: the edges of what
+/// the object paints. A fill or a stroke paints the frame's path, and text its frame; a placed
+/// graphic paints the part of the image the frame shows, so an image smaller than or offset in
+/// its frame fades at its own edge, not in the empty part of the frame (as in InDesign).
+fn painted_bounds(it: &super::Item) -> Rect {
+    let frame = it.inner_bounds();
+    if !it.fill.is_none() || !it.stroke.is_none() {
+        return frame;
+    }
+    let Some(g) = it.graphic() else { return frame };
+    let Some(shown) = g.shown_bounds(frame) else { return frame };
+    // A clipping path crops the image further.
+    let Some((path, even_odd)) = g.clip_region().filter(|(p, _)| !p.is_empty()) else { return shown };
+    if even_odd {
+        // An inverted clip keeps the graphic's rectangle minus the path, so the box ends where a
+        // rectangular path removes a side of it, not at the combined region's outer edge.
+        let Some(clip) = g.clip.as_ref() else { return shown };
+        let mut excluded = clip.path.to_bezpath();
+        excluded.apply_affine(g.xf);
+        let hole = excluded.bounding_box();
+        // Only a rectangular hole removes whole strips; any other shape leaves pixels inside its box.
+        // It is one rectangle when it is a single subpath of straight lines that run along its
+        // box's sides, from corner to corner, and covers the box once: such a path winds the same
+        // number of times round every point inside the box, so covering it once means once
+        // everywhere (a triangle drawn twice, or a bow tie, has diagonal sides).
+        let corner = |p: Point| (p.x == hole.x0 || p.x == hole.x1) && (p.y == hole.y0 || p.y == hole.y1);
+        let els = excluded.elements();
+        let pts: Vec<Point> = els
+            .iter()
+            .filter_map(|e| match e {
+                PathEl::MoveTo(p) | PathEl::LineTo(p) => Some(*p),
+                _ => None,
+            })
+            .collect();
+        let along_sides = pts.iter().zip(pts.iter().cycle().skip(1)).all(|(a, b)| a.x == b.x || a.y == b.y);
+        let one_rect = els.iter().filter(|e| matches!(e, PathEl::MoveTo(_))).count() == 1
+            && along_sides
+            && els.iter().all(|e| match e {
+                PathEl::MoveTo(p) | PathEl::LineTo(p) => corner(*p),
+                PathEl::ClosePath => true,
+                _ => false,
+            });
+        if !one_rect || (excluded.area().abs() - hole.area()).abs() > 1e-6 * hole.area().max(1.0) {
+            return shown;
+        }
+        let kept = bounds_without(shown, hole);
+        return if kept.width() > 0.0 && kept.height() > 0.0 { kept } else { shown };
+    }
+    let clipped = shown.intersect(path.bounding_box());
+    if clipped.width() > 0.0 && clipped.height() > 0.0 { clipped } else { shown }
+}
+
+/// The bounds of `outer` once `hole` is removed: the union of the strips beside it (bounding
+/// boxes), or a degenerate rect when nothing is left.
+fn bounds_without(outer: Rect, hole: Rect) -> Rect {
+    let h = outer.intersect(hole);
+    if h.width() <= 0.0 || h.height() <= 0.0 {
+        return outer;
+    }
+    let strips = [
+        Rect::new(outer.x0, outer.y0, h.x0, outer.y1),
+        Rect::new(h.x1, outer.y0, outer.x1, outer.y1),
+        Rect::new(outer.x0, outer.y0, outer.x1, h.y0),
+        Rect::new(outer.x0, h.y1, outer.x1, outer.y1),
+    ];
+    let mut kept: Option<Rect> = None;
+    for s in strips {
+        if s.width() > 0.0 && s.height() > 0.0 {
+            kept = Some(kept.map_or(s, |k| k.union(s)));
+        }
+    }
+    kept.unwrap_or(Rect::new(h.x0, h.y0, h.x0, h.y0))
 }
