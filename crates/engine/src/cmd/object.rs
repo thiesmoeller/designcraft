@@ -7529,6 +7529,15 @@ mod fitting_tests {
         let df = shot(&s);
         assert!(df.pixel(102, 200)[0] > 200, "left edge faded to paper: {:?}", df.pixel(102, 200));
         assert_eq!(df.pixel(298, 200), plain.pixel(298, 200), "right edge untouched");
+        // A single edge stays live. Adding a second object with two edges must
+        // rasterise just that object, leaving both the first fade and knockout intact.
+        let single = s.execute("file.exportPdf", &json!({})).unwrap();
+        let bytes = super::super::file::base64_decode(single["base64"].as_str().unwrap());
+        let pdf = String::from_utf8_lossy(&bytes);
+        assert!(pdf.contains("/SMask") && !pdf.contains("/Subtype/Image"));
+        let pair = s.execute("frame.create", &json!({"rect": [100, 400, 300, 600]})).unwrap()["id"].clone();
+        s.execute("object.fill", &json!({"swatch": "C=100 M=0 Y=0 K=0", "ids": [pair]})).unwrap();
+        s.execute("object.directionalFeather", &json!({"ids": [pair], "on": true, "widths": [20, 40, 0, 0]})).unwrap();
         // A knockout group stays vector, as a knockout transparency group.
         let other = s.execute("frame.create", &json!({"rect": [400, 100, 450, 150]})).unwrap()["id"].clone();
         let other2 = s.execute("frame.create", &json!({"rect": [420, 120, 470, 170]})).unwrap()["id"].clone();

@@ -410,6 +410,24 @@ mod tests {
         assert!((inked as f64 - square).abs() < square * 0.1, "{inked} dark pixels, the square has {square}");
     }
 
+    #[test]
+    fn a_directional_feather_fades_the_spot_plate_without_painting_process_ink() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 120, "height": 120, "margins": 0})).unwrap();
+        s.execute("swatch.create", &json!({"name": "Gold", "spot": true, "color": {"c": 0, "m": 20, "y": 80, "k": 10}})).unwrap();
+        let id = s.execute("frame.create", &json!({"rect": [20, 20, 100, 100]})).unwrap()["id"].clone();
+        s.execute("object.fill", &json!({"swatch": "Gold", "ids": [id]})).unwrap();
+        s.execute("object.directionalFeather", &json!({"ids": [id], "on": true, "widths": [0, 0, 0, 20]})).unwrap();
+        let print = Print { standard: Standard::PdfX4, ..Default::default() };
+        let sheet = separate(&s.doc().unwrap().doc, &s.cache, 0, 72.0, &print).unwrap();
+        assert!(sheet.ink("Gold").is_some(), "the feather must keep the named ink");
+        let gold = |x| tint(&sheet, "Gold", x, 60.0);
+        assert!(gold(60.0) > gold(90.0) && gold(90.0) > gold(110.0));
+        for ink in ["Cyan", "Magenta", "Yellow", "Black"] {
+            assert_eq!(tint(&sheet, ink, 90.0, 60.0), 0, "{ink}");
+        }
+    }
+
     /// #2945: a page too large for 4 megapixels a plate at the dpi asked for is separated at a
     /// lower one, and the result says so; one that fits says nothing.
     #[test]

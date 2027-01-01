@@ -369,7 +369,8 @@ impl Exporter<'_> {
     }
 
     fn item_guarded(&mut self, s: &mut Surface, it: &Item, parent: Affine, page: Option<usize>) {
-        let gf = &it.effects.gradient_feather;
+        let directional = crate::directional_feather_mask(it);
+        let gf = directional.as_ref().unwrap_or(&it.effects.gradient_feather);
         if !gf.on || !item_exported(it) {
             return self.item_inner(s, it, parent, page);
         }

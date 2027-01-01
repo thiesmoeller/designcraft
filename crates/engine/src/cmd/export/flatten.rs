@@ -143,7 +143,7 @@ pub(super) fn threaded(d: &designcraft_doc::Document, it: &designcraft_doc::Item
     it.text_frame().and_then(|t| d.story(t.story)).is_some_and(|st| st.frames.len() > 1)
 }
 
-/// Soft effects other than the object's gradient feather (which PDF export draws itself), or any
+/// Soft effects beyond the opacity masks PDF export draws itself, or any
 /// effect on the fill, stroke, text or graphic level: the PDF writer draws none of those.
 fn raster_effects(it: &designcraft_doc::Item) -> bool {
     let e = &it.effects;
@@ -154,7 +154,7 @@ fn raster_effects(it: &designcraft_doc::Item) -> bool {
         || e.inner_glow.on
         || e.bevel.on
         || e.satin.on
-        || e.directional_feather.on
+        || (e.directional_feather.on && designcraft_pdf::directional_feather_mask(it).is_none())
         || level_effects(it)
 }
 

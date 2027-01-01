@@ -87,6 +87,28 @@ pub use scope::{ExportScope, LayerSet, PrintedGuides};
 pub use text_black::text_as_black;
 pub use transitions::{add_blend_space, add_catalog_entries, add_page_entries, add_transitions, first_page_ref};
 
+/// A single directional edge on a leaf graphic or path is a linear opacity mask.
+/// Keep compound fades on the renderer until we can multiply masks in PDF.
+pub fn directional_feather_mask(it: &designcraft_doc::Item) -> Option<designcraft_doc::GradientFeather> {
+    let df = &it.effects.directional_feather;
+    if !df.on || it.effects.gradient_feather.on || it.is_text_frame() || it.is_group() || it.has_nested_items() {
+        return None;
+    }
+    let (_, ramps) = it.directional_feather_ramps();
+    let mut active = ramps.into_iter().filter(|(width, _, _)| *width > 0.0);
+    let (_, edge, inside) = active.next()?;
+    if active.next().is_some() || !edge.is_finite() || !inside.is_finite() || edge == inside {
+        return None;
+    }
+    Some(designcraft_doc::GradientFeather {
+        on: true,
+        start: 0.0,
+        end: 1.0,
+        vector: Some([edge.x, edge.y, inside.x, inside.y]),
+        ..Default::default()
+    })
+}
+
 /// PDF standard to target.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Standard {
